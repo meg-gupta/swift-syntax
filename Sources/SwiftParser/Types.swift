@@ -15,6 +15,12 @@
 extension Parser {
   /// Parse a type.
   mutating func parseType(misplacedSpecifiers: [RawTokenSyntax] = []) -> RawTypeSyntax {
+    // Parse the yield of a single-yield function 'yield T'. It is only valid in
+    // a function result, which the type checker diagnoses.
+    if self.atYieldType() {
+      return RawTypeSyntax(self.parseYieldType())
+    }
+
     // Parse pack expansion 'repeat T'.
     if let repeatKeyword = self.consume(if: .keyword(.repeat)) {
       let repetitionPattern = self.parseTypeScalar(misplacedSpecifiers: misplacedSpecifiers)
@@ -937,6 +943,13 @@ extension Parser {
 
 extension Parser.Lookahead {
   mutating func canParseType() -> Bool {
+    // 'yield' starts the yield of a single-yield function
+    if self.atYieldType() {
+      self.consumeAnyToken()
+      self.consume(ifAnyIn: YieldTypeSyntax.SpecifierOptions.self)
+      return self.canParseType()
+    }
+
     // 'repeat' starts a pack expansion type
     self.consume(if: .keyword(.repeat))
 
@@ -1705,6 +1718,39 @@ extension Parser {
     }
 
     return result
+  }
+}
+
+extension TokenConsumer {
+  /// Whether the parser is at the yield of a single-yield function: `yield`,
+  /// an optional `borrow` or `inout`, and the start of a type.
+  mutating func atYieldType() -> Bool {
+    guard self.languageFeatures.contains(.singleYieldFunctions), self.at(.keyword(.yield)) else {
+      return false
+    }
+    return self.withLookahead { lookahead in
+      lookahead.consumeAnyToken()
+      lookahead.consume(ifAnyIn: YieldTypeSyntax.SpecifierOptions.self)
+      return lookahead.canParseType()
+    }
+  }
+}
+
+extension Parser {
+  /// Parse the yield of a single-yield function.
+  ///
+  ///     yield-type → 'yield' ('borrow' | 'inout')? type
+  mutating func parseYieldType() -> RawYieldTypeSyntax {
+    let (unexpectedBeforeYieldKeyword, yieldKeyword) = self.expect(.keyword(.yield))
+    let specifier = self.consume(ifAnyIn: YieldTypeSyntax.SpecifierOptions.self)
+    let type = self.parseType()
+    return RawYieldTypeSyntax(
+      unexpectedBeforeYieldKeyword,
+      yieldKeyword: yieldKeyword,
+      specifier: specifier,
+      type: type,
+      arena: self.arena
+    )
   }
 }
 
